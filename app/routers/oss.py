@@ -71,6 +71,13 @@ def objects(account_id: int, bucket: str, prefix: str = ""):
 def object_upload(body: OssObjectIn):
     import base64
     _oci_account(body.account_id)
+    # 先按 base64 长度估算原始大小并拦截:解码后大小约为编码长度的 3/4。
+    # 旧代码先把整个 content_b64 解码进内存,到 put_object_content 才触发
+    # 50MB 上限——超大请求会在校验前就占满内存。+2 为 base64 填充容差
+    # (填充最多使估算比真实值大 2 字节),避免误拒恰好 50MB 的文件;
+    # 精确上限仍由 put_object_content 在解码后执行。
+    if len(body.content_b64 or "") * 3 // 4 > oci_client.MAX_OSS_OBJECT + 2:
+        raise HTTPException(413, f"文件超过 {oci_client.MAX_OSS_OBJECT // 1024 // 1024}MB 上限")
     content = base64.b64decode(body.content_b64 or "")
     if not body.name.strip():
         raise HTTPException(400, "对象名为空")
