@@ -267,6 +267,7 @@ async def ws_sftp(websocket: WebSocket):
     sftp = None
     up_buf: bytearray | None = None
     up_path = ""
+    up_failed = False   # 上传已因超限失败:后续 udone 不得再写文件
 
     async def listing(path: str):
         names = await sftp.readdir(path)
@@ -387,23 +388,41 @@ async def ws_sftp(websocket: WebSocket):
                     await _send(websocket, type="error",
                                 message=f"文件超过 {MAX_TRANSFER // 1024 // 1024}MB 上限")
                     up_buf = None
+                    up_failed = True
                 else:
                     up_buf = bytearray()
+                    up_failed = False
                     await _send(websocket, type="uready")
 
             elif t == "uchunk":
                 if up_buf is not None:
+                    # 之前只校验了客户端声明的 size,实际收到的数据量从未校验:
+                    # 持续发 chunk 能把 up_buf 无限撑大直至面板进程 OOM。
                     up_buf += base64.b64decode(msg.get("data", ""))
+                    if len(up_buf) > MAX_TRANSFER:
+                        up_buf = None
+                        up_failed = True
+                        await _send(websocket, type="error",
+                                    message=f"文件超过 {MAX_TRANSFER // 1024 // 1024}MB 上限")
 
             elif t == "udone":
-                try:
-                    async with sftp.open(up_path, "wb") as f:
-                        await f.write(bytes(up_buf or b""))
-                    await _send(websocket, type="ok")
-                except Exception as e:  # noqa: BLE001
-                    await _send(websocket, type="error", message=f"上传失败:{e}")
-                finally:
+                if up_failed or up_buf is None:
+                    # 超限/未开始上传时不得写文件:旧代码会在此写出一个空文件,
+                    # 可能把目标位置的已有文件截断为空。
+                    await _send(websocket, type="error",
+                                message="上传未完成(文件超过大小上限或未开始上传)")
                     up_buf = None
+                    up_failed = False
+                else:
+                    try:
+                        async with sftp.open(up_path, "wb") as f:
+                            await f.write(bytes(up_buf))
+                        await _send(websocket, type="ok")
+                    except Exception as e:  # noqa: BLE001
+                        await _send(websocket, type="error", message=f"上传失败:{e}")
+                    finally:
+                        up_buf = None
+                        up_failed = False
 
     except WebSocketDisconnect:
         pass
