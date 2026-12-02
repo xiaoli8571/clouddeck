@@ -329,6 +329,8 @@ def lightsail_change_ip(progress, acct: dict, region: str, name: str) -> dict:
             if st == "STOPPED":
                 break
             time.sleep(8)
+        else:
+            raise ProviderError("等待停止超时(5 分钟),请稍后手动重试")
         progress("重新启动 …")
         ls.start_instance(instanceName=name)
         t0 = time.time()
