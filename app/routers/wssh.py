@@ -167,6 +167,10 @@ async def ws_ssh(websocket: WebSocket):
                 if known.get(k) and known[k] != fp:
                     await _send(websocket, type="error",
                                 message=f"主机密钥不匹配!记录:{known[k][:30]}… 当前:{fp[:30]}… 可能存在中间人风险")
+                    # 密钥已变的主机可能是中间人:立即关闭这条已认证的连接,
+                    # 否则它会一直挂着,下一次 open 覆盖 conn 时还会泄漏。
+                    conn.close()
+                    conn = None
                     continue
                 if not known.get(k) and not msg.get("trust"):
                     pending_trust = True
